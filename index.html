@@ -1,0 +1,1774 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NetRoute - Enterprise Edition</title>
+
+    <!-- Libreria Cytoscape.js: renderizza il grafo di rete interattivo nel browser -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.26.0/cytoscape.min.js"></script>
+
+    <style>
+        /* =========================================================
+           RESET & TOKEN DI DESIGN
+           ========================================================= */
+        *, *::before, *::after { box-sizing: border-box; }
+
+        :root {
+            /* Sfondi */
+            --bg-main:      #0a0a0c;   /* sfondo canvas grafo */
+            --bg-panel:     #141419;   /* sfondo sidebar e topbar */
+            --bg-input:     #1e1e24;   /* sfondo campi input */
+
+            /* Bordi e testo */
+            --border-color: #2a2a35;
+            --text-main:    #f3f4f6;
+            --text-muted:   #9ca3af;
+
+            /* Colori semantici */
+            --accent:       #a78bfa;   /* viola principale */
+            --accent-hover: #8b5cf6;
+            --vlan-color:   #ec4899;   /* rosa per le VLAN */
+            --danger:       #ef4444;   /* rosso per azioni distruttive */
+            --edit-color:   #f59e0b;   /* ambra per editing */
+            --success:      #10b981;   /* verde per azioni positive */
+            --info:         #38bdf8;   /* azzurro per pannello informativo */
+        }
+
+        /* Layout radice: sidebar a destra, canvas a sinistra */
+        body {
+            margin: 0;
+            font-family: 'Inter', 'Segoe UI', sans-serif;
+            background-color: var(--bg-main);
+            color: var(--text-main);
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* Colonna sinistra: topbar + canvas */
+        #main-content {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+
+        /* =========================================================
+           TOPBAR — CONTROLLI GLOBALI (routing, layout, export)
+           ========================================================= */
+        #controls {
+            background-color: var(--bg-panel);
+            padding: 10px 20px;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            border-bottom: 1px solid var(--border-color);
+            z-index: 10;
+            flex-wrap: wrap;
+        }
+        #controls h2 {
+            margin: 0 12px 0 0;
+            font-size: 17px;
+            color: var(--accent);
+            letter-spacing: 0.05em;
+            white-space: nowrap;
+        }
+        .control-group {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .control-group label {
+            font-size: 11px;
+            color: var(--text-muted);
+            white-space: nowrap;
+        }
+
+        /* Canvas Cytoscape */
+        #cy {
+            flex-grow: 1;
+            position: relative;
+            background-color: var(--bg-main);
+        }
+
+        /* =========================================================
+           SIDEBAR — PANNELLO LATERALE DESTRO
+           ========================================================= */
+        #sidebar {
+            width: 340px;
+            background-color: var(--bg-panel);
+            border-left: 1px solid var(--border-color);
+            padding: 16px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        /* Card generica del sidebar */
+        .form-card {
+            background: rgba(30, 30, 36, 0.5);
+            border: 1px solid var(--border-color);
+            padding: 14px;
+            border-radius: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 0;
+            transition: border-color 0.2s;
+        }
+
+        /* Titolo sezione sidebar */
+        h3 {
+            margin: 0 0 12px 0;
+            font-size: 13px;
+            color: var(--accent);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            letter-spacing: 0.03em;
+        }
+
+        /* =========================================================
+           PANNELLO "ELEMENTO SELEZIONATO" — info + edit nodo
+           ========================================================= */
+
+        /* Nascosto di default; diventa visibile via JS quando si clicca un elemento */
+        #selection-panel {
+            display: none;
+            border-color: var(--info);
+            animation: fadeSlideIn 0.18s ease;
+        }
+        #selection-panel h3 { color: var(--info); }
+
+        /* Animazione entrata pannello selezione */
+        @keyframes fadeSlideIn {
+            from { opacity: 0; transform: translateY(-6px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+
+        /* Griglia di dettagli key→value */
+        .info-grid {
+            display: grid;
+            grid-template-columns: auto 1fr;
+            gap: 5px 10px;
+            font-size: 12px;
+            margin-bottom: 12px;
+        }
+        .info-label {
+            color: var(--text-muted);
+            white-space: nowrap;
+            font-weight: 500;
+        }
+        .info-value {
+            color: var(--text-main);
+            word-break: break-all;
+            font-family: 'Courier New', monospace;
+            font-size: 11px;
+        }
+
+        /* Separatore visivo tra sezione info ed edit */
+        .section-divider {
+            border: none;
+            border-top: 1px solid var(--border-color);
+            margin: 10px 0;
+        }
+
+        /* Pulsante "toggle" per mostrare/nascondere il form di modifica nodo */
+        #toggle-edit-btn {
+            background: rgba(245, 158, 11, 0.12);
+            color: var(--edit-color);
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            font-size: 12px;
+            padding: 7px;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            transition: background 0.2s;
+            margin-bottom: 0;
+        }
+        #toggle-edit-btn:hover { background: rgba(245, 158, 11, 0.25); }
+
+        /* Contenitore del form di modifica nodo — collassabile */
+        #edit-node-form {
+            display: none;         /* nascosto finché l'utente clicca "Modifica" */
+            flex-direction: column;
+            margin-top: 10px;
+            gap: 0;
+        }
+        #edit-node-form.open { display: flex; }
+
+        /* Pulsante elimina link — visibile nel pannello di dettaglio arco */
+        #delete-edge-btn {
+            background: rgba(239, 68, 68, 0.12);
+            color: var(--danger);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            font-size: 12px;
+            padding: 7px;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            margin-top: 8px;
+            transition: background 0.2s;
+        }
+        #delete-edge-btn:hover { background: rgba(239, 68, 68, 0.25); }
+
+        /* =========================================================
+           COMPONENTI FORM GENERICI
+           ========================================================= */
+        input, select {
+            width: 100%;
+            padding: 9px 11px;
+            margin-bottom: 10px;
+            background-color: var(--bg-input);
+            color: var(--text-main);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            font-size: 13px;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        input:focus, select:focus { border-color: var(--accent); }
+
+        button {
+            width: 100%;
+            padding: 10px;
+            background-color: var(--accent);
+            color: #0a0a0c;
+            font-weight: 700;
+            cursor: pointer;
+            border: none;
+            border-radius: 6px;
+            font-size: 13px;
+            transition: background-color 0.2s, transform 0.1s;
+        }
+        button:hover  { background-color: var(--accent-hover); }
+        button:active { transform: scale(0.98); }
+
+        /* Varianti pulsanti */
+        .btn-top     { width: auto; padding: 7px 12px; font-size: 11px; }
+        .btn-reset   { background-color: transparent; color: var(--text-muted); border: 1px solid var(--border-color); }
+        .btn-reset:hover { background-color: rgba(255,255,255,0.05); color: var(--text-main); }
+        .btn-success { background-color: var(--success); color: white; }
+        .btn-success:hover { background-color: #059669; }
+        .btn-auto    { background-color: #22c55e; color: #0a0a0c; }
+        .btn-auto:hover { background-color: #16a34a; }
+        .btn-save    { background-color: var(--edit-color); color: #0a0a0c; margin-bottom: 0; }
+        .btn-save:hover { background-color: #d97706; }
+
+        /* =========================================================
+           TOOLTIP — pop-up flottante al mouseover su nodo/arco
+           ========================================================= */
+        #tooltip {
+            position: absolute;
+            background: rgba(10, 10, 15, 0.96);
+            border: 1px solid var(--border-color);
+            padding: 10px 14px;
+            border-radius: 8px;
+            pointer-events: none;    /* non intercetta eventi del mouse */
+            display: none;
+            z-index: 20;
+            font-size: 11px;
+            line-height: 1.6;
+            max-width: 240px;
+        }
+        #tooltip strong { color: var(--accent); }
+
+        /* =========================================================
+           BADGE PROTOCOLLO — etichetta colorata nel pannello info arco
+           ========================================================= */
+        .protocol-badge {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 700;
+            font-family: monospace;
+            letter-spacing: 0.05em;
+        }
+        .proto-ospf     { background: rgba(59,130,246,0.2); color: #60a5fa; }
+        .proto-bgp      { background: rgba(16,185,129,0.2); color: #34d399; }
+        .proto-static   { background: rgba(245,158,11,0.2); color: #fbbf24; }
+        .proto-connected{ background: rgba(167,139,250,0.2); color: var(--accent); }
+        .proto-vlan     { background: rgba(236,72,153,0.2); color: var(--vlan-color); }
+        .proto-default  { background: rgba(100,100,120,0.2); color: var(--text-muted); }
+
+        /* Piccolo messaggio di feedback (es. "Salvato!") */
+        .feedback-msg {
+            font-size: 11px;
+            color: var(--success);
+            text-align: center;
+            margin-top: 6px;
+            display: none;
+            animation: fadeSlideIn 0.2s ease;
+        }
+
+        /* =========================================================
+           MENU CONTESTUALE (tasto destro su nodo/arco)
+           ========================================================= */
+        #ctx-menu {
+            position: fixed;
+            background: #1a1a22;
+            border: 1px solid #3a3a50;
+            border-radius: 8px;
+            padding: 6px 0;
+            min-width: 190px;
+            box-shadow: 0 8px 28px rgba(0,0,0,0.6);
+            z-index: 9999;
+            display: none;                /* nascosto di default */
+            animation: fadeSlideIn 0.12s ease;
+        }
+        #ctx-menu .ctx-item {
+            padding: 9px 16px;
+            font-size: 13px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            transition: background 0.15s;
+            color: var(--text-main);
+        }
+        #ctx-menu .ctx-item:hover { background: rgba(255,255,255,0.07); }
+        #ctx-menu .ctx-item.danger  { color: var(--danger); }
+        #ctx-menu .ctx-item.warn    { color: var(--edit-color); }
+        #ctx-menu .ctx-item.success { color: var(--success); }
+        #ctx-menu hr { border: none; border-top: 1px solid #2a2a35; margin: 4px 0; }
+
+        /* =========================================================
+           STATO "DISABILITATO" — simulazione guasto
+           ========================================================= */
+        /* Nodo disabilitato: opacità ridotta + bordo rosso tratteggiato */
+        /* (applicato via Cytoscape class .fault) */
+
+        /* Banner di stato guasto nella topbar */
+        #fault-badge {
+            display: none;                /* nascosto quando non ci sono guasti */
+            align-items: center;
+            gap: 6px;
+            background: rgba(239,68,68,0.15);
+            border: 1px solid rgba(239,68,68,0.4);
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 11px;
+            color: var(--danger);
+            white-space: nowrap;
+        }
+        #fault-badge.active { display: flex; }
+
+        /* =========================================================
+           COMPOUND NODE — sede/edificio (stile in Cytoscape)
+           Definito qui per documentazione; il CSS effettivo
+           è nel blocco style[] di Cytoscape.
+           ========================================================= */
+
+        /* =========================================================
+           LEGENDA TIPI NODO
+           ========================================================= */
+        #legend {
+            position: absolute;
+            bottom: 14px;
+            left: 14px;
+            background: rgba(20, 20, 25, 0.88);
+            border: 1px solid #2a2a35;
+            border-radius: 8px;
+            padding: 10px 14px;
+            font-size: 11px;
+            z-index: 5;
+            pointer-events: none;
+        }
+        #legend .leg-title {
+            font-weight: 700;
+            color: var(--text-muted);
+            margin-bottom: 7px;
+            font-size: 10px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+        }
+        #legend .leg-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 5px;
+        }
+        #legend .leg-shape {
+            width: 18px;
+            height: 18px;
+            border: 2px solid;
+            flex-shrink: 0;
+        }
+        .ls-router   { background:#c0392b; border-color:#e74c3c; border-radius:50%; }
+        .ls-switch   { background:#1a6fa8; border-color:#3498db; border-radius:3px; height:11px !important; }
+        .ls-firewall { background:#c0640a; border-color:#e67e22; transform:rotate(45deg); width:13px !important; height:13px !important; }
+        .ls-pc       { background:#1a7a4a; border-color:#2ecc71; border-radius:3px; height:12px !important; }
+        .ls-database { background:#6c3483; border-color:#9b59b6; border-radius:3px 3px 6px 6px; }
+        .ls-vlan     { background:#8e1a56; border-color:#ec4899; clip-path:polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%); }
+    </style>
+</head>
+<body>
+
+    <!-- ===== AREA PRINCIPALE: topbar + canvas ===== -->
+    <div id="main-content">
+
+        <!-- TOPBAR: selezione src/dst, tracciamento ECMP, utility -->
+        <div id="controls">
+            <h2>⬡ NetRoute</h2>
+
+            <!-- Selezione nodo sorgente per il calcolo del percorso -->
+            <div class="control-group">
+                <label>Src:</label>
+                <select id="startNode" style="width: 145px; margin: 0;"></select>
+            </div>
+
+            <!-- Selezione nodo destinazione -->
+            <div class="control-group">
+                <label>Dst:</label>
+                <select id="endNode" style="width: 145px; margin: 0;"></select>
+            </div>
+
+            <!-- Avvia calcolo ECMP (multi-path con stessa metrica) -->
+            <button class="btn-top" id="btn-ecmp" onclick="calculateRoute()">Traccia ECMP</button>
+
+            <!-- Pulisce highlight e animazioni attive -->
+            <button class="btn-top btn-reset" onclick="resetRoute()">Reset</button>
+
+            <!-- Toggle visualizzazione rettangoli sede -->
+            <button class="btn-top" id="btn-toggle-sedi" onclick="toggleSedi()" title="Mostra/Nascondi aree sede">
+                🏗 Sedi
+            </button>
+
+            <!-- Banner + pulsante riabilita tutto (visibile solo con guasti attivi) -->
+            <div id="fault-badge">
+                ⚠ Guasto attivo &nbsp;
+                <button class="btn-top" style="padding:3px 8px; font-size:10px; background:var(--danger); color:#fff;" onclick="enableAll()">Riabilita tutto</button>
+            </div>
+
+            <!-- Ricalcola layout automatico con algoritmo CoSE -->
+            <button class="btn-top btn-auto" onclick="triggerAutoLayout()">Disponi (Auto)</button>
+
+            <!-- Esporta il canvas come immagine PNG ad alta risoluzione -->
+            <button class="btn-top btn-success" onclick="exportPNG()">📷 Export PNG</button>
+
+            <!-- Scarica il file topology.json come backup -->
+            <button class="btn-top btn-reset" onclick="downloadBackup()">💾 Backup</button>
+
+            <!-- Carica un file JSON di backup e ripristina la topologia -->
+            <label class="btn-top btn-reset" style="cursor:pointer; background:#374151; color:#fff;" title="Carica un backup JSON">
+                📂 Restore
+                <input type="file" id="uploadJson" style="display:none;" accept=".json" onchange="uploadBackup(event)">
+            </label>
+        </div>
+
+        <!-- CANVAS: Cytoscape.js disegna qui il grafo -->
+        <div id="cy"></div>
+
+        <!-- TOOLTIP: appare al mouseover su nodo o arco, segue il cursore -->
+        <div id="tooltip"></div>
+    </div>
+
+    <!-- ===== SIDEBAR: pannello laterale destro ===== -->
+    <div id="sidebar">
+
+        <!-- =====================================================
+             SEZIONE 1: PANNELLO SELEZIONE (nascosto di default)
+             Appare quando l'utente clicca un nodo o un arco.
+             ===================================================== -->
+        <div class="form-card" id="selection-panel">
+
+            <!-- Titolo dinamico: cambia in base al tipo di elemento selezionato -->
+            <h3 id="sel-title">ℹ Info</h3>
+
+            <!-- Griglia di dettagli dell'elemento selezionato -->
+            <div class="info-grid" id="sel-info-grid">
+                <!-- Popolata dinamicamente da JS: showNodeInfo() o showEdgeInfo() -->
+            </div>
+
+            <!-- PULSANTI AZIONI — solo nodo: modifica / elimina link arco -->
+            <div id="sel-node-actions">
+                <!-- Toggle che mostra/nasconde il form di modifica nodo -->
+                <button id="toggle-edit-btn" onclick="toggleEditForm()">✏ Modifica Nodo</button>
+
+                <!-- FORM DI MODIFICA NODO (collassato di default) -->
+                <div id="edit-node-form">
+                    <hr class="section-divider">
+
+                    <!-- Il campo ID non è modificabile: è la chiave del nodo nel grafo -->
+                    <label style="font-size:11px; color:var(--text-muted); margin-bottom:4px;">
+                        ID (non modificabile)
+                    </label>
+                    <input type="text" id="edit-nodeId" readonly
+                           style="opacity:0.5; cursor:not-allowed; margin-bottom:10px;">
+
+                    <input type="text" id="edit-nodeDescription" placeholder="Descrizione">
+
+                    <select id="edit-nodeType">
+                        <option value="Router">Router</option>
+                        <option value="Switch">Switch</option>
+                        <option value="Firewall">Firewall</option>
+                        <option value="PC">Server / PC</option>
+                        <option value="Database">Database Server</option>
+                        <option value="VLAN">VLAN</option>
+                    </select>
+
+                    <input type="text" id="edit-nodeIp" placeholder="Indirizzo IP">
+
+                    <!-- Sede/Edificio per il raggruppamento compound -->
+                    <input type="text" id="edit-nodeSede" placeholder="Sede / Edificio (opzionale)">
+
+                    <!-- Pulsante conferma salvataggio modifiche -->
+                    <button class="btn-save" onclick="saveNodeEdit()">💾 Salva Modifiche</button>
+
+                    <!-- Messaggio di feedback post-salvataggio -->
+                    <div class="feedback-msg" id="edit-feedback">✓ Modifiche salvate!</div>
+                </div>
+            </div>
+
+            <!-- BOTTONE ELIMINA ARCO — visibile solo quando è selezionato un arco -->
+            <div id="sel-edge-actions" style="display:none;">
+                <button id="delete-edge-btn" onclick="deleteSelectedEdge()">🗑 Elimina questo Link</button>
+            </div>
+        </div>
+
+        <!-- =====================================================
+             SEZIONE 2: AGGIUNGI NODO
+             ===================================================== -->
+        <div class="form-card">
+            <h3>⊕ Aggiungi Nodo</h3>
+
+            <!-- ID univoco dell'apparato (es. RT-CORE-A, SW-02) -->
+            <input type="text" id="nodeId" placeholder="ID (es. SW-02)">
+
+            <!-- Descrizione leggibile dell'apparato -->
+            <input type="text" id="nodeDescription" placeholder="Descrizione">
+
+            <!-- Tipo dell'apparato -->
+            <select id="nodeType">
+                <option value="Router">Router</option>
+                <option value="Switch">Switch</option>
+                <option value="Firewall">Firewall</option>
+                <option value="PC">Server / PC</option>
+                <option value="Database">Database Server</option>
+                <option value="VLAN">VLAN</option>
+            </select>
+
+            <!-- Indirizzo IP dell'interfaccia principale dell'apparato -->
+            <input type="text" id="nodeIp" placeholder="IP (es. 10.0.0.5)">
+
+            <!-- Sede/Edificio: raggruppa visivamente i nodi in un compound node -->
+            <input type="text" id="nodeSede" placeholder="Sede / Edificio (opzionale)">
+
+            <button onclick="submitNode()">Salva Nodo</button>
+            <div class="feedback-msg" id="add-node-feedback">✓ Nodo aggiunto!</div>
+        </div>
+
+        <!-- =====================================================
+             SEZIONE 3: AGGIUNGI ROTTA / LINK
+             ===================================================== -->
+        <div class="form-card">
+            <h3>⇄ Aggiungi Rotta / Link</h3>
+
+            <!-- ID del nodo di partenza della rotta direzionata -->
+            <input type="text" id="edgeSource" placeholder="Origine (DA)">
+
+            <!-- ID del nodo di destinazione della rotta -->
+            <input type="text" id="edgeTarget" placeholder="Destinazione (A)">
+
+            <!-- Subnet/rete raggiungibile tramite questa rotta -->
+            <input type="text" id="edgeSubnet" placeholder="Subnet (es. 10.0.0.0/24)">
+
+            <!-- Protocollo di routing che ha installato la rotta -->
+            <select id="edgeProtocol">
+                <option value="Connected">Connected</option>
+                <option value="OSPF">OSPF</option>
+                <option value="BGP">BGP</option>
+                <option value="Static">Static</option>
+                <option value="VLAN-Map">VLAN-Map</option>
+            </select>
+
+            <!-- Metrica: valore di costo usato dall'algoritmo Dijkstra/ECMP -->
+            <input type="number" id="edgeMetric" placeholder="Metrica (es. 10)" min="0">
+
+            <!-- Larghezza di banda: influenza lo spessore visivo dell'arco nel grafo -->
+            <input type="number" id="edgeBandwidth" placeholder="Banda in Gbps (es. 10)" min="1">
+
+            <button onclick="submitEdge()">Crea Link</button>
+            <div class="feedback-msg" id="add-edge-feedback">✓ Link creato!</div>
+        </div>
+
+        <!-- =====================================================
+             SEZIONE 4: RIMUOVI ELEMENTO
+             ===================================================== -->
+        <div class="form-card" style="border-color: rgba(239, 68, 68, 0.25);">
+            <h3 style="color: var(--danger);">⚠ Rimuovi Nodo</h3>
+
+            <!-- ID del nodo da rimuovere (rimuove automaticamente anche i suoi archi) -->
+            <input type="text" id="deleteNodeId" placeholder="ID Apparato da eliminare">
+            <button style="background:var(--danger); color:#fff;" onclick="deleteNode()">Rimuovi Nodo</button>
+        </div>
+
+    </div><!-- /sidebar -->
+
+    <!-- MENU CONTESTUALE: appare al tasto destro su nodo/arco -->
+    <div id="ctx-menu">
+        <!-- Voce: disabilita elemento (simulazione guasto) -->
+        <div class="ctx-item danger" id="ctx-disable" onclick="ctxDisable()">🔴 Simula Guasto</div>
+        <!-- Voce: riabilita elemento precedentemente disabilitato -->
+        <div class="ctx-item success" id="ctx-enable" onclick="ctxEnable()">🟢 Riabilita</div>
+        <hr>
+        <!-- Voce: elimina elemento permanentemente dal backend -->
+        <div class="ctx-item warn" id="ctx-delete" onclick="ctxDelete()">🗑 Elimina (permanente)</div>
+    </div>
+
+    <!-- LEGENDA TIPI NODO: sovrapposta in basso a sinistra del canvas -->
+    <div id="legend">
+        <div class="leg-title">Legenda</div>
+        <div class="leg-row"><div class="leg-shape ls-router"></div> Router</div>
+        <div class="leg-row"><div class="leg-shape ls-switch"></div> Switch</div>
+        <div class="leg-row"><div class="leg-shape ls-firewall"></div> Firewall</div>
+        <div class="leg-row"><div class="leg-shape ls-pc"></div> Server / PC</div>
+        <div class="leg-row"><div class="leg-shape ls-database"></div> Database</div>
+        <div class="leg-row"><div class="leg-shape ls-vlan"></div> VLAN</div>
+    </div>
+
+    <!-- ===== JAVASCRIPT APPLICAZIONE ===== -->
+    <script>
+        /* =============================================================
+           VARIABILI GLOBALI
+           ============================================================= */
+
+        /* =============================================================
+           COSTANTI — nomi riservati usati in più punti del codice
+           ============================================================= */
+
+        /** Prefisso degli ID dei nodi compound sede (generati lato-client). */
+        const SEDE_PREFIX  = 'sede__';
+
+        /** Tipo dei nodi pacchetto animati (non persistiti sul backend). */
+        const PACKET_TYPE  = 'Packet';
+
+
+
+        /** Istanza principale di Cytoscape.js — inizializzata in init(). */
+        let cy;
+
+        /**
+         * Set degli ID dei nodi "Packet" animati attivi.
+         * Set invece di Array: le operazioni has/add/delete sono O(1).
+         */
+        let activeAnimations = new Set();
+
+        /** Riferimento al div del tooltip flottante. */
+        const tooltip = document.getElementById('tooltip');
+
+        /** ID dell'arco attualmente selezionato (pannello sidebar). */
+        let selectedEdgeId = null;
+
+        /** Elemento Cytoscape puntato dall'ultimo tasto destro. */
+        let ctxTarget = null;
+
+        /** Set degli ID nodi disabilitati in simulazione guasto (in-memory). */
+        const faultNodes = new Set();
+
+        /** Set delle chiavi "source|target" degli archi disabilitati. */
+        const faultEdges = new Set();
+
+        /** true = aree sede visibili (default), false = nascoste. */
+        let sediVisible = true;
+
+        /* =============================================================
+           PALETTE COLORI SEDI
+           7 colori distinti assegnati in rotazione a ogni sede univoca.
+           ============================================================= */
+        const SEDE_PALETTE = [
+            { color: '#38bdf8', bgOpacity: 0.07, borderOpacity: 0.40 }, // azzurro cielo
+            { color: '#34d399', bgOpacity: 0.07, borderOpacity: 0.40 }, // verde smeraldo
+            { color: '#fbbf24', bgOpacity: 0.07, borderOpacity: 0.40 }, // ambra
+            { color: '#f87171', bgOpacity: 0.07, borderOpacity: 0.40 }, // corallo
+            { color: '#c084fc', bgOpacity: 0.07, borderOpacity: 0.40 }, // lavanda
+            { color: '#fb923c', bgOpacity: 0.07, borderOpacity: 0.40 }, // arancione
+            { color: '#a3e635', bgOpacity: 0.07, borderOpacity: 0.40 }, // lime
+        ];
+
+        /* =============================================================
+           HELPER: restituisce un badge HTML colorato per ogni protocollo
+           ============================================================= */
+        function protocolBadge(proto) {
+            const map = {
+                'OSPF':      'proto-ospf',
+                'BGP':       'proto-bgp',
+                'Static':    'proto-static',
+                'Connected': 'proto-connected',
+                'VLAN-Map':  'proto-vlan'
+            };
+            const cls = map[proto] || 'proto-default';
+            return `<span class="protocol-badge ${cls}">${proto}</span>`;
+        }
+
+        /* =============================================================
+           HELPER: mostra un messaggio di feedback temporaneo
+           @param {string} id   - ID dell'elemento .feedback-msg
+           ============================================================= */
+        function showFeedback(id) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.style.display = 'block';
+            setTimeout(() => { el.style.display = 'none'; }, 2000);
+        }
+
+        /* =============================================================
+           INIT — carica il grafo dal backend e (ri)inizializza Cytoscape
+           Chiamata al caricamento pagina e dopo ogni modifica alla topologia.
+           ============================================================= */
+        async function init() {
+            // Richiede al backend FastAPI la lista di nodi e archi
+            const response = await fetch('/api/graph');
+            const data     = await response.json();
+
+            // Aggiorna i dropdown Src/Dst nella topbar con i nodi presenti
+            const startSelect = document.getElementById('startNode');
+            const endSelect   = document.getElementById('endNode');
+            startSelect.innerHTML = '';
+            endSelect.innerHTML   = '';
+
+            data.nodes.forEach(node => {
+                const label = `${node.data.id} (${node.data.description})`;
+                startSelect.add(new Option(label, node.data.id));
+                endSelect.add(new Option(label, node.data.id));
+            });
+
+            // Controlla se almeno un nodo ha una posizione salvata nel JSON:
+            // se sì → usa il layout "preset" (rispetta le coordinate salvate),
+            // altrimenti → usa "cose" (algoritmo force-directed automatico).
+            const hasSavedPositions = data.nodes.some(n => n.position !== undefined);
+            const layoutName = hasSavedPositions ? 'preset' : 'cose';
+
+            if (cy) {
+                // Cytoscape già esistente: aggiorna gli elementi senza ricreare l'istanza.
+                // Aggiunge prima i nodi compound (sedi) poi i nodi/archi normali.
+                cy.elements().remove();
+                const { compoundEls, enrichedData } = buildSedeElements(data);
+                cy.add(compoundEls);
+                cy.add(enrichedData);
+                cy.layout({ name: layoutName, padding: 50 }).run();
+                reapplyFaultClasses();
+                // Riapplica lo stato visibilità sedi se era stato disattivato
+                if (!sediVisible) applySediVisibility(false);
+            } else {
+                // Prima inizializzazione: crea l'istanza Cytoscape.
+                // Costruisce prima i compound node di sede, poi aggiunge nodi/archi.
+                const { compoundEls, enrichedData } = buildSedeElements(data);
+                const allElements = [...compoundEls, ...enrichedData.nodes, ...enrichedData.edges];
+                cy = cytoscape({
+                    container: document.getElementById('cy'),
+                    elements:  allElements,
+
+                    /* --- STILI VISUALI --- */
+                    style: [
+                        /* ---- COMPOUND NODE — sede/edificio ----
+                           Il colore è data-driven: ogni compound node porta
+                           nel proprio data() il colore assegnato dalla palette.
+                           Cytoscape supporta mapper 'data(campo)' per colori e opacità. */
+                        {
+                            selector: ':parent',
+                            style: {
+                                /* Colore di sfondo: letto dal data 'sedeColor' del nodo compound */
+                                'background-color':   'data(sedeColor)',
+                                'background-opacity': 'data(sedeBgOpacity)',
+                                /* Bordo tratteggiato con stesso colore base */
+                                'border-width':       2,
+                                'border-color':       'data(sedeColor)',
+                                'border-opacity':     'data(sedeBorderOpacity)',
+                                'border-style':       'dashed',
+                                /* Etichetta in alto con lo stesso colore */
+                                'label':              'data(label)',
+                                'text-valign':        'top',
+                                'text-halign':        'center',
+                                'font-size':          '13px',
+                                'font-weight':        '700',
+                                'color':              'data(sedeColor)',
+                                'text-opacity':       'data(sedeBorderOpacity)',
+                                /* Padding interno per non sovrapporre i nodi al bordo */
+                                'padding':            '30px',
+                                'shape':              'round-rectangle',
+                                'z-index':            0
+                            }
+                        },
+
+                        /* ---- STILE BASE — tutti i nodi reali ---- */
+                        {
+                            selector: 'node',
+                            style: {
+                                'label':         'data(id)',
+                                'color':         '#e2e8f0',
+                                'font-size':     '10px',
+                                'font-weight':   '600',
+                                'text-margin-y': 6,
+                                'text-halign':   'center',
+                                'text-valign':   'bottom',
+                                'width':         44,
+                                'height':        44,
+                                'shape':         'ellipse',
+                                'background-color': '#555566',
+                                'border-width':  2,
+                                'border-color':  'rgba(255,255,255,0.15)',
+                                'z-index':       10
+                            }
+                        },
+
+
+                        /* ---- FORME E COLORI PER TIPO DI APPARATO ---- */
+
+                        /* Router — cerchio rosso (forma classica per i router nelle mappe di rete) */
+                        {
+                            selector: 'node[type = "Router"]',
+                            style: {
+                                'shape':            'ellipse',
+                                'background-color': '#c0392b',
+                                'border-color':     '#e74c3c'
+                            }
+                        },
+
+                        /* Switch — rettangolo blu (evoca la forma fisica degli switch rack) */
+                        {
+                            selector: 'node[type = "Switch"]',
+                            style: {
+                                'shape':            'round-rectangle',
+                                'background-color': '#1a6fa8',
+                                'border-color':     '#3498db',
+                                'width':            56,
+                                'height':           34
+                            }
+                        },
+
+                        /* Firewall — diamante arancione (forma di allerta/scudo) */
+                        {
+                            selector: 'node[type = "Firewall"]',
+                            style: {
+                                'shape':            'diamond',
+                                'background-color': '#c0640a',
+                                'border-color':     '#e67e22',
+                                'width':            50,
+                                'height':           50
+                            }
+                        },
+
+                        /* PC / Server — rettangolo arrotondato verde */
+                        {
+                            selector: 'node[type = "PC"]',
+                            style: {
+                                'shape':            'round-rectangle',
+                                'background-color': '#1a7a4a',
+                                'border-color':     '#2ecc71',
+                                'width':            48,
+                                'height':           36
+                            }
+                        },
+
+                        /* Database — barrel viola (richiama la forma a cilindro dei DB) */
+                        {
+                            selector: 'node[type = "Database"]',
+                            style: {
+                                'shape':            'barrel',
+                                'background-color': '#6c3483',
+                                'border-color':     '#9b59b6',
+                                'width':            40,
+                                'height':           52
+                            }
+                        },
+
+                        /* VLAN — esagono rosa (forma che richiama i segmenti di rete) */
+                        {
+                            selector: 'node[type = "VLAN"]',
+                            style: {
+                                'shape':            'hexagon',
+                                'background-color': '#8e1a56',
+                                'border-color':     '#ec4899',
+                                'width':            46,
+                                'height':           46
+                            }
+                        },
+
+                        /* ---- NODO SELEZIONATO (qualsiasi tipo) ---- */
+                        {
+                            selector: 'node:selected',
+                            style: {
+                                'border-width':   3,
+                                'border-color':   '#38bdf8',
+                                'border-opacity': 1
+                            }
+                        },
+
+                        /* ---- PALLINO ANIMATO — simulazione pacchetto in transito ---- */
+                        {
+                            selector: 'node[type = "Packet"]',
+                            style: {
+                                'shape':            'ellipse',
+                                'background-color': '#f1c40f',
+                                'width':    12,
+                                'height':   12,
+                                'z-index':  9999,
+                                'events':   'no',   /* non intercetta eventi mouse */
+                                'label':    ''      /* nessuna etichetta sul pallino */
+                            }
+                        },
+
+                        /* ---- STILE BASE ARCHI ---- */
+                        {
+                            selector: 'edge',
+                            style: {
+                                // Spessore proporzionale alla banda (min 1px, max 8px)
+                                'width':              ele => Math.min(8, Math.max(1, ele.data('bandwidth') || 1)),
+                                'line-color':         '#2e2e3d',
+                                // Etichetta: protocollo + banda (Gbps)
+                                'label':              ele => `${ele.data('protocol')} (${ele.data('bandwidth') || '?'}G)`,
+                                'color':              '#666',
+                                'font-size':          '8px',
+                                'curve-style':        'bezier',
+                                'target-arrow-shape': 'triangle',
+                                'target-arrow-color': '#2e2e3d',
+                                'text-background-color':   '#0a0a0c',
+                                'text-background-opacity': 0.7,
+                                'text-background-padding': '2px'
+                            }
+                        },
+
+                        /* ---- ARCO SELEZIONATO ---- */
+                        {
+                            selector: 'edge:selected',
+                            style: {
+                                'line-color':         '#38bdf8',
+                                'target-arrow-color': '#38bdf8',
+                                'color':              '#38bdf8',
+                                'z-index':            50
+                            }
+                        },
+
+                        /* ---- ARCHI EVIDENZIATI DAL TRACCIAMENTO ECMP ---- */
+                        {
+                            selector: '.highlighted',
+                            style: {
+                                'line-color':         '#f1c40f',
+                                'target-arrow-color': '#f1c40f',
+                                'transition-duration':'0.3s',
+                                'color':              '#f1c40f',
+                                'z-index':            100
+                            }
+                        },
+
+                        /* ---- NODO IN GUASTO (simulazione fault) ----
+                           Opacità ridotta + bordo rosso tratteggiato */
+                        {
+                            selector: 'node.fault',
+                            style: {
+                                'opacity':       0.22,
+                                'border-width':  3,
+                                'border-color':  '#ef4444',
+                                'border-style':  'dashed'
+                            }
+                        },
+
+                        /* ---- ARCO IN GUASTO ---- */
+                        {
+                            selector: 'edge.fault',
+                            style: {
+                                'opacity':            0.2,
+                                'line-color':         '#ef4444',
+                                'target-arrow-color': '#ef4444',
+                                'line-style':         'dashed'
+                            }
+                        }
+                    ],
+
+                    layout: { name: layoutName, padding: 60 }
+                });
+
+                setupCytoscapeEvents();
+            }
+        }
+
+        /**
+         * Registra tutti gli event listener su cy.
+         * Separato da init() per leggibilità e per evitare
+         * di eseguire addEventListener multipli su re-init.
+         * Chiamato UNA SOLA VOLTA dopo la creazione dell'istanza.
+         */
+        function setupCytoscapeEvents() {
+            /* Drag-free: salva posizione sul backend.
+               Ignora Packet (animazioni) e nodi compound sede (non persistiti). */
+            cy.on('dragfree', 'node', async (e) => {
+                const n = e.target;
+                if (n.data('type') === PACKET_TYPE || n.id().startsWith(SEDE_PREFIX)) return;
+                await fetch(`/api/nodes/${n.id()}/position`, {
+                    method:  'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body:    JSON.stringify({ x: n.position('x'), y: n.position('y') })
+                });
+            });
+
+            /* Tap su nodo → pannello info sidebar. */
+            cy.on('tap', 'node', (e) => {
+                const node = e.target;
+                if (node.data('type') === PACKET_TYPE || node.id().startsWith(SEDE_PREFIX)) return;
+                showNodeInfo(node.data());
+            });
+
+            /* Tap su arco → pannello info sidebar. */
+            cy.on('tap', 'edge', (e) => showEdgeInfo(e.target.data()));
+
+            /* Tap sul canvas vuoto → chiude sidebar e context menu. */
+            cy.on('tap', (e) => {
+                if (e.target === cy) { hideSelectionPanel(); hideCtxMenu(); }
+            });
+
+            /* Tasto destro su nodo/arco → context menu. */
+            cy.on('cxttap', 'node', (e) => {
+                const node = e.target;
+                if (node.data('type') === PACKET_TYPE || node.id().startsWith(SEDE_PREFIX)) return;
+                tooltip.style.display = 'none';
+                ctxTarget = node;
+                openCtxMenu(e.originalEvent, node.hasClass('fault'));
+            });
+            cy.on('cxttap', 'edge', (e) => {
+                tooltip.style.display = 'none';
+                ctxTarget = e.target;
+                openCtxMenu(e.originalEvent, e.target.hasClass('fault'));
+            });
+
+            /* Tooltip: mostra su mouseover, sposta su mousemove, nascondi su mouseout. */
+            cy.on('mouseover', 'node', (e) => {
+                const d = e.target.data();
+                if (d.type === PACKET_TYPE || e.target.id().startsWith(SEDE_PREFIX)) return;
+                tooltip.innerHTML = `<strong>ID:</strong> ${d.id}<br>
+                                     <strong>Tipo:</strong> ${d.type}<br>
+                                     <strong>IP:</strong> ${d.ip || '—'}`;
+                tooltip.style.display = 'block';
+            });
+            cy.on('mouseover', 'edge', (e) => {
+                const d = e.target.data();
+                tooltip.innerHTML = `<strong>Link:</strong> ${d.source} → ${d.target}<br>
+                                     <strong>Protocollo:</strong> ${d.protocol}<br>
+                                     <strong>Banda:</strong> ${d.bandwidth || '?'} Gbps<br>
+                                     <strong>Metrica:</strong> ${d.metric}`;
+                tooltip.style.display = 'block';
+            });
+            cy.on('mousemove', (e) => {
+                tooltip.style.left = (e.renderedPosition.x + 16) + 'px';
+                tooltip.style.top  = (e.renderedPosition.y + 12) + 'px';
+            });
+            cy.on('mouseout', 'node, edge', () => { tooltip.style.display = 'none'; });
+        }
+
+        /* =============================================================
+           PANNELLO SELEZIONE — funzioni di controllo visibilità
+           ============================================================= */
+
+        /**
+         * Nasconde il pannello selezione e resetta lo stato interno.
+         */
+        function hideSelectionPanel() {
+            document.getElementById('selection-panel').style.display = 'none';
+            document.getElementById('edit-node-form').classList.remove('open');
+            selectedEdgeId = null;
+        }
+
+        /**
+         * Mostra il pannello info per un NODO selezionato.
+         * Popola la griglia di dettagli e pre-compila il form di modifica.
+         * @param {object} data - dati del nodo Cytoscape (node.data())
+         */
+        function showNodeInfo(data) {
+            document.getElementById('sel-title').textContent = `📦 Nodo — ${data.id}`;
+
+            // Stato guasto: evidenzia se l'apparato è temporaneamente disabilitato
+            const isFaulty = faultNodes.has(data.id);
+            const faultRow = isFaulty
+                ? `<span class="info-label">Stato</span>
+                   <span class="info-value" style="color:#ef4444;">🔴 IN GUASTO</span>`
+                : '';
+
+            document.getElementById('sel-info-grid').innerHTML = `
+                <span class="info-label">ID</span>
+                <span class="info-value">${data.id}</span>
+
+                <span class="info-label">Tipo</span>
+                <span class="info-value">${data.type}</span>
+
+                <span class="info-label">Descrizione</span>
+                <span class="info-value">${data.description || '—'}</span>
+
+                <span class="info-label">IP</span>
+                <span class="info-value">${data.ip || '—'}</span>
+
+                <span class="info-label">Sede</span>
+                <span class="info-value">${data.sede || '—'}</span>
+
+                <span class="info-label">Parent</span>
+                <span class="info-value">${data.parent_id || '—'}</span>
+
+                ${faultRow}
+            `;
+
+            document.getElementById('sel-node-actions').style.display = 'block';
+            document.getElementById('sel-edge-actions').style.display = 'none';
+
+            document.getElementById('edit-nodeId').value          = data.id;
+            document.getElementById('edit-nodeDescription').value = data.description || '';
+            document.getElementById('edit-nodeIp').value          = data.ip || '';
+            document.getElementById('edit-nodeSede').value        = data.sede || '';
+
+            const typeSelect = document.getElementById('edit-nodeType');
+            typeSelect.value = data.type;
+
+            document.getElementById('edit-node-form').classList.remove('open');
+            document.getElementById('toggle-edit-btn').textContent = '✏ Modifica Nodo';
+
+            showSelectionPanel('node');
+        }
+
+        /**
+         * Mostra il pannello info per un ARCO selezionato.
+         * @param {object} data - dati dell'arco Cytoscape (edge.data())
+         */
+        function showEdgeInfo(data) {
+            selectedEdgeId = data.id;
+            document.getElementById('sel-title').textContent = `🔗 Link — ${data.source} → ${data.target}`;
+            document.getElementById('sel-info-grid').innerHTML = `
+                <span class="info-label">Da</span>         <span class="info-value">${data.source}</span>
+                <span class="info-label">A</span>          <span class="info-value">${data.target}</span>
+                <span class="info-label">Protocollo</span> <span class="info-value">${protocolBadge(data.protocol)}</span>
+                <span class="info-label">Subnet</span>     <span class="info-value">${data.subnet_destination || '—'}</span>
+                <span class="info-label">Metrica</span>    <span class="info-value">${data.metric}</span>
+                <span class="info-label">Banda</span>      <span class="info-value">${data.bandwidth || '?'} Gbps</span>
+            `;
+            showSelectionPanel('edge');
+        }
+
+        /**
+         * Mostra il pannello di selezione con la sezione azioni corretta.
+         * Estrae la logica ripetuta da showNodeInfo e showEdgeInfo.
+         * @param {'node'|'edge'} kind
+         */
+        function showSelectionPanel(kind) {
+            document.getElementById('sel-node-actions').style.display = kind === 'node' ? 'block' : 'none';
+            document.getElementById('sel-edge-actions').style.display = kind === 'edge' ? 'block' : 'none';
+            const panel = document.getElementById('selection-panel');
+            panel.style.display   = 'flex';
+            panel.style.animation = 'none';
+            requestAnimationFrame(() => { panel.style.animation = ''; });
+            panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        /* =============================================================
+           MODIFICA NODO INLINE
+           ============================================================= */
+
+        /**
+         * Toggle per mostrare/nascondere il form di modifica nodo inline.
+         */
+        function toggleEditForm() {
+            const form = document.getElementById('edit-node-form');
+            const btn  = document.getElementById('toggle-edit-btn');
+            const isOpen = form.classList.toggle('open');
+            btn.textContent = isOpen ? '✕ Chiudi Modifica' : '✏ Modifica Nodo';
+        }
+
+        /**
+         * Invia la richiesta PUT per aggiornare i dati del nodo selezionato.
+         * Usa l'endpoint /api/nodes/{node_id} del backend FastAPI.
+         */
+        async function saveNodeEdit() {
+            const id = document.getElementById('edit-nodeId').value;
+            if (!id) return;
+
+            const payload = {
+                id:          id,
+                description: document.getElementById('edit-nodeDescription').value,
+                type:        document.getElementById('edit-nodeType').value,
+                ip:          document.getElementById('edit-nodeIp').value,
+                sede:        document.getElementById('edit-nodeSede').value.trim() || null,
+                parent_id:   null
+            };
+
+            const res = await fetch(`/api/nodes/${id}`, {
+                method:  'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body:    JSON.stringify(payload)
+            });
+
+            if (res.ok) {
+                showFeedback('edit-feedback');
+                await init();
+                const updatedNode = cy.$('#' + id);
+                if (updatedNode.length > 0) showNodeInfo(updatedNode.data());
+            }
+        }
+
+        /**
+         * Elimina l'arco attualmente selezionato nel pannello sidebar.
+         * Riusa ctxDelete delegando a ctxTarget per evitare duplicazione logica.
+         */
+        async function deleteSelectedEdge() {
+            if (!selectedEdgeId) return;
+            const edge = cy.$('#' + selectedEdgeId);
+            if (!edge.length) return;
+            ctxTarget = edge;
+            await ctxDelete();
+        }
+
+        /* =============================================================
+           AUTO LAYOUT — ricalcola le posizioni con CoSE e le salva
+           ============================================================= */
+
+        /**
+         * Lancia il layout automatico CoSE (force-directed).
+         * Al termine salva le nuove posizioni in bulk sul backend.
+         */
+        function triggerAutoLayout() {
+            if (!cy) return;
+            resetRoute();
+            const layout = cy.layout({ name: 'cose', padding: 60, animate: true });
+
+            layout.one('layoutstop', async () => {
+                // Raccoglie le posizioni escludendo Packet e nodi compound sede
+                // (i sede__ non esistono sul backend e verrebbero ignorati,
+                //  ma li filtriamo qui per non inviare richieste inutili)
+                const positionsPayload = cy.nodes()
+                    .filter(n => n.data('type') !== PACKET_TYPE && !n.id().startsWith(SEDE_PREFIX))
+                    .map(n => ({ id: n.id(), x: n.position('x'), y: n.position('y') }))
+                    .toArray();
+
+                if (!positionsPayload.length) return;
+                try {
+                    await fetch('/api/nodes/positions/bulk', {
+                        method:  'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body:    JSON.stringify(positionsPayload)
+                    });
+                } catch (err) {
+                    console.error('Errore salvataggio massivo posizioni:', err);
+                }
+            });
+
+            layout.run();
+        }
+
+        /* =============================================================
+           CALCOLO PERCORSO ECMP
+           ============================================================= */
+
+        /**
+         * Richiede al backend tutti i percorsi ECMP tra src e dst.
+         * Evidenzia gli archi e lancia l'animazione del pacchetto.
+         */
+        async function calculateRoute() {
+            const src = document.getElementById('startNode').value;
+            const dst = document.getElementById('endNode').value;
+
+            if (src === dst) {
+                alert('Seleziona nodi di partenza e destinazione differenti.');
+                return;
+            }
+
+            try {
+                // Costruisce i parametri con i nodi/archi attualmente in guasto,
+                // così il backend calcola il percorso escludendoli.
+                const dnParam = faultNodes.size > 0
+                    ? '&disabled_nodes=' + [...faultNodes].join(',')
+                    : '';
+                const deParam = faultEdges.size > 0
+                    ? '&disabled_edges=' + [...faultEdges].join(',')
+                    : '';
+
+                const res = await fetch(`/api/path?source=${src}&target=${dst}${dnParam}${deParam}`);
+                if (!res.ok) throw new Error('Nessun percorso trovato (considera i guasti attivi).');
+
+                const data = await res.json();
+                resetRoute();
+
+                data.paths.forEach(async (pathNodes) => {
+                    for (let i = 0; i < pathNodes.length - 1; i++) {
+                        cy.edges(`[source = "${pathNodes[i]}"][target = "${pathNodes[i+1]}"]`)
+                          .addClass('highlighted');
+                    }
+                    await animatePacket(pathNodes);
+                });
+            } catch (error) {
+                alert(error.message);
+            }
+        }
+
+        /**
+         * Anima un pallino giallo lungo il percorso indicato.
+         * La velocità di ogni hop è proporzionale alla metrica dell'arco.
+         * @param {string[]} pathNodes - array ordinato di ID nodi
+         */
+        async function animatePacket(pathNodes) {
+            if (pathNodes.length < 2) return;
+
+            const startNode = cy.$('#' + pathNodes[0]);
+            // Genera un ID univoco per questo pallino
+            const packetId  = 'packet-' + Math.random().toString(36).substr(2, 9);
+
+            // Crea il nodo Packet nella posizione del nodo sorgente
+            const packet = cy.add({
+                group:    'nodes',
+                data:     { id: packetId, type: PACKET_TYPE },
+                position: { x: startNode.position('x'), y: startNode.position('y') }
+            });
+            activeAnimations.add(packetId);
+
+            for (let i = 0; i < pathNodes.length - 1; i++) {
+                // Se resetRoute() è stato chiamato, il pacchetto viene rimosso dal Set
+                if (!activeAnimations.has(packetId)) return;
+
+                const nextNode = cy.$('#' + pathNodes[i + 1]);
+                const edge     = cy.edges(`[source = "${pathNodes[i]}"][target = "${pathNodes[i+1]}"]`);
+                const duration = Math.max(220, (edge.data('metric') || 1) * 22);
+
+                try {
+                    await packet.animation({
+                        position: { x: nextNode.position('x'), y: nextNode.position('y') },
+                        duration,
+                        easing:   'linear'
+                    }).play().promise();
+                } catch {
+                    return; // Animazione interrotta (nodo rimosso durante il percorso)
+                }
+            }
+
+            // Pulizia al termine del percorso
+            activeAnimations.delete(packetId);
+            cy.$('#' + packetId).remove();
+        }
+
+        /* =============================================================
+           RESET PERCORSO
+           ============================================================= */
+
+        /**
+         * Rimuove tutti gli highlight ECMP e ferma le animazioni attive.
+         */
+        function resetRoute() {
+            if (!cy) return;
+            cy.elements().removeClass('highlighted');
+            // Ferma e rimuove tutti i nodi Packet attivi,
+            // svuotando il Set in un solo passaggio
+            activeAnimations.forEach(pId => cy.$('#' + pId).stop().remove());
+            activeAnimations.clear();
+        }
+
+        /* =============================================================
+           EXPORT PNG
+           ============================================================= */
+
+        /**
+         * Esporta il canvas come immagine PNG (scala 2x, sfondo scuro).
+         */
+        function exportPNG() {
+            const b64 = cy.png({ bg: '#0a0a0c', full: true, scale: 2 });
+            const a   = document.createElement('a');
+            a.href     = b64;
+            a.download = 'NetRoute_Topology.png';
+            a.click();
+        }
+
+        /* =============================================================
+           BACKUP & RESTORE
+           ============================================================= */
+
+        /**
+         * Scarica il file topology.json corrente come backup locale.
+         */
+        async function downloadBackup() {
+            const res  = await fetch('/api/backup');
+            const data = await res.json();
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const a    = document.createElement('a');
+            a.href     = URL.createObjectURL(blob);
+            a.download = 'netroute_backup.json';
+            a.click();
+        }
+
+        /**
+         * Carica un file JSON di backup e ripristina la topologia via API.
+         * @param {Event} event - evento change dell'input file
+         */
+        async function uploadBackup(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                try {
+                    const json = JSON.parse(e.target.result);
+                    const res  = await fetch('/api/restore', {
+                        method:  'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body:    JSON.stringify(json)
+                    });
+                    if (res.ok) {
+                        alert('Rete ripristinata con successo!');
+                        await init();
+                    }
+                } catch (err) {
+                    alert('Errore: file JSON non valido o corrotto.');
+                }
+            };
+            reader.readAsText(file);
+            // Resetta il valore per permettere di ricaricare lo stesso file
+            event.target.value = '';
+        }
+
+        /* =============================================================
+           AGGIUNTA NODO
+           ============================================================= */
+
+        /**
+         * Invia una richiesta POST per aggiungere un nuovo nodo alla topologia.
+         * I campi del form vengono svuotati dopo il salvataggio.
+         */
+        async function submitNode() {
+            const payload = {
+                id:          document.getElementById('nodeId').value.trim().toUpperCase(),
+                description: document.getElementById('nodeDescription').value.trim(),
+                type:        document.getElementById('nodeType').value,
+                ip:          document.getElementById('nodeIp').value.trim(),
+                sede:        document.getElementById('nodeSede').value.trim() || null
+            };
+
+            if (!payload.id || !payload.ip) {
+                alert('ID e IP sono campi obbligatori.');
+                return;
+            }
+
+            const res = await fetch('/api/nodes', {
+                method:  'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body:    JSON.stringify(payload)
+            });
+
+            if (res.ok) {
+                ['nodeId', 'nodeDescription', 'nodeIp', 'nodeSede'].forEach(id => {
+                    document.getElementById(id).value = '';
+                });
+                showFeedback('add-node-feedback');
+                await init();
+            } else {
+                const err = await res.json();
+                alert('Errore: ' + (err.detail || 'ID già registrato.'));
+            }
+        }
+
+        /* =============================================================
+           AGGIUNTA ARCO / LINK
+           ============================================================= */
+
+        /**
+         * Invia una richiesta POST per aggiungere un nuovo arco direzionato.
+         * I campi del form vengono svuotati dopo il salvataggio.
+         */
+        async function submitEdge() {
+            const parsedMetric = parseInt(document.getElementById('edgeMetric').value);
+            const parsedBw     = parseInt(document.getElementById('edgeBandwidth').value);
+
+            const payload = {
+                source:             document.getElementById('edgeSource').value.trim().toUpperCase(),
+                target:             document.getElementById('edgeTarget').value.trim().toUpperCase(),
+                subnet_destination: document.getElementById('edgeSubnet').value.trim(),
+                protocol:           document.getElementById('edgeProtocol').value,
+                metric:             isNaN(parsedMetric) ? 1 : parsedMetric,
+                bandwidth:          isNaN(parsedBw) ? 1 : parsedBw
+            };
+
+            if (!payload.source || !payload.target) {
+                alert('Origine e Destinazione sono campi obbligatori.');
+                return;
+            }
+
+            const res = await fetch('/api/edges', {
+                method:  'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body:    JSON.stringify(payload)
+            });
+
+            if (res.ok) {
+                // Svuota i campi numerici e testuali dopo il salvataggio
+                ['edgeSource', 'edgeTarget', 'edgeSubnet', 'edgeMetric', 'edgeBandwidth'].forEach(id => {
+                    document.getElementById(id).value = '';
+                });
+                showFeedback('add-edge-feedback');
+                await init();
+            } else {
+                const err = await res.json();
+                alert('Errore: ' + (err.detail || 'Operazione fallita.'));
+            }
+        }
+
+        /* =============================================================
+           ELIMINAZIONE NODO
+           ============================================================= */
+
+        /**
+         * Invia una richiesta DELETE per rimuovere un nodo e tutti i suoi archi.
+         */
+        async function deleteNode() {
+            const id = document.getElementById('deleteNodeId').value.trim().toUpperCase();
+            if (!id) { alert('Inserisci un ID da eliminare.'); return; }
+            if (!confirm(`Eliminare il nodo "${id}" e tutti i suoi link?`)) return;
+
+            // Rimuove dai set di guasto per evitare "ghost faults"
+            faultNodes.delete(id);
+            updateFaultBadge();
+
+            await fetch(`/api/nodes/${id}`, { method: 'DELETE' });
+            document.getElementById('deleteNodeId').value = '';
+            hideSelectionPanel();
+            await init();
+        }
+
+        /* =============================================================
+           FUNZIONI COMPOUND NODE — RAGGRUPPAMENTO PER SEDE
+           ============================================================= */
+
+        /**
+         * Data la risposta grezza di /api/graph, costruisce:
+         *  - compoundEls: array di nodi padre (uno per ogni sede unica)
+         *  - enrichedData: clone di data con parent impostato sui figli
+         *
+         * I nodi compound NON vengono salvati sul backend: sono
+         * generati lato-client ad ogni caricamento del grafo.
+         *
+         * @param {object} data - risposta JSON da /api/graph
+         * @returns {{ compoundEls, enrichedData }}
+         */
+        function buildSedeElements(data) {
+            // Raccoglie le sedi uniche (escludendo null/vuoto)
+            const sediSet = new Set();
+            data.nodes.forEach(n => {
+                if (n.data.sede) sediSet.add(n.data.sede);
+            });
+
+            // Crea un nodo compound per ogni sede, assegnando un colore dalla palette
+            const compoundEls = [...sediSet].map((sede, idx) => {
+                const pal = SEDE_PALETTE[idx % SEDE_PALETTE.length];
+                return {
+                    group: 'nodes',
+                    data: {
+                        id:                SEDE_PREFIX + sede,
+                        label:             '🏗 ' + sede,
+                        sedeColor:         pal.color,          // colore base (hex)
+                        sedeBgOpacity:     pal.bgOpacity,      // opacità sfondo
+                        sedeBorderOpacity: pal.borderOpacity   // opacità bordo/testo
+                    }
+                };
+            });
+
+            // Clona i dati aggiungendo parent ai nodi che hanno una sede
+            const enrichedData = {
+                nodes: data.nodes.map(n => {
+                    if (!n.data.sede) return n;
+                    return { ...n, data: { ...n.data, parent: SEDE_PREFIX + n.data.sede } };
+                }),
+                edges: data.edges
+            };
+
+            return { compoundEls, enrichedData };
+        }
+
+        /* =============================================================
+           VISIBILITÀ SEDI — toggle on/off dei rettangoli compound
+           ============================================================= */
+
+        /**
+         * Applica (o rimuove) la visibilità degli sfondi delle sedi.
+         * Usa removeStyle() per ripristinare i valori del foglio di stile
+         * quando si torna alla visualizzazione attiva.
+         *
+         * @param {boolean} visible - true = mostra, false = nascondi
+         */
+        function applySediVisibility(visible) {
+            const parents = cy.nodes(':parent');
+            if (visible) {
+                // Rimuove gli stili inline: Cytoscape torna ai valori del stylesheet
+                // (i colori data-driven della palette vengono ripristinati)
+                parents.removeStyle('background-opacity border-width border-opacity color text-opacity label');
+            } else {
+                // Rende il rettangolo completamente invisibile mantenendo il padding
+                // (i nodi figli non cambiano posizione)
+                parents.style({
+                    'background-opacity': 0,
+                    'border-width':       0,
+                    'border-opacity':     0,
+                    'color':              'transparent',
+                    'text-opacity':       0,
+                    'label':              ''
+                });
+            }
+        }
+
+        /**
+         * Commuta la visibilità dei rettangoli sede.
+         * Aggiorna l'etichetta del pulsante per indicare lo stato corrente.
+         */
+        function toggleSedi() {
+            sediVisible = !sediVisible;
+            applySediVisibility(sediVisible);
+
+            const btn = document.getElementById('btn-toggle-sedi');
+            if (sediVisible) {
+                btn.textContent = '🏗 Sedi';
+                btn.style.opacity = '1';
+            } else {
+                btn.textContent = '🏗 Sedi (off)';
+                btn.style.opacity = '0.5';
+            }
+        }
+
+        /**
+         * Aggiorna il badge di stato guasto nella topbar.
+         * Se non ci sono elementi in guasto il badge è nascosto.
+         */
+        function updateFaultBadge() {
+            const total = faultNodes.size + faultEdges.size;
+            const badge = document.getElementById('fault-badge');
+            badge.classList.toggle('active', total > 0);
+        }
+
+        /**
+         * Riapplica la classe CSS .fault agli elementi che erano stati
+         * disabilitati prima di un refresh del grafo.
+         * Necessario perché cy.add() ricrea gli elementi e azzera le classi.
+         */
+        function reapplyFaultClasses() {
+            faultNodes.forEach(id => {
+                const el = cy.$('#' + id);
+                if (el.length) el.addClass('fault');
+            });
+            faultEdges.forEach(key => {
+                const [src, tgt] = key.split('|');
+                const el = cy.edges(`[source="${src}"][target="${tgt}"]`);
+                if (el.length) el.addClass('fault');
+            });
+        }
+
+        /**
+         * Riabilita tutti gli elementi in guasto:
+         * rimuove le classi CSS e svuota i Set.
+         */
+        function enableAll() {
+            cy.elements('.fault').removeClass('fault');
+            faultNodes.clear();
+            faultEdges.clear();
+            updateFaultBadge();
+        }
+
+        /* =============================================================
+           CONTEXT MENU — gestione apertura/chiusura e azioni
+           ============================================================= */
+
+        /**
+         * Apre il menu contestuale nella posizione del click.
+         * Mostra/nasconde le voci in base allo stato dell'elemento.
+         *
+         * @param {MouseEvent} evt       - evento nativo del browser
+         * @param {'node'|'edge'} kind   - tipo di elemento puntato
+         * @param {boolean} isFaulty     - true se l'elemento è già in guasto
+         */
+        function openCtxMenu(evt, isFaulty) {
+            evt.preventDefault();
+            evt.stopPropagation(); // Impedisce al document click di chiudere subito il menu
+            const menu      = document.getElementById('ctx-menu');
+            const disableEl = document.getElementById('ctx-disable');
+            const enableEl  = document.getElementById('ctx-enable');
+
+            // Mostra/nasconde le voci appropriate
+            disableEl.style.display = isFaulty ? 'none' : 'flex';
+            enableEl.style.display  = isFaulty ? 'flex' : 'none';
+
+            // Posiziona il menu accanto al cursore (con correzione bordi)
+            const x = Math.min(evt.clientX, window.innerWidth  - 210);
+            const y = Math.min(evt.clientY, window.innerHeight - 120);
+            menu.style.left    = x + 'px';
+            menu.style.top     = y + 'px';
+            menu.style.display = 'block';
+        }
+
+        /** Chiude il menu contestuale. */
+        function hideCtxMenu() {
+            document.getElementById('ctx-menu').style.display = 'none';
+            ctxTarget = null;
+        }
+
+        /**
+         * Voce menu: Simula Guasto.
+         * Aggiunge la classe .fault all'elemento e lo registra nei Set.
+         */
+        function ctxDisable() {
+            if (!ctxTarget) return;
+            ctxTarget.addClass('fault');
+
+            if (ctxTarget.isNode()) {
+                faultNodes.add(ctxTarget.id());
+            } else {
+                // Per gli archi: chiave "source|target"
+                faultEdges.add(ctxTarget.data('source') + '|' + ctxTarget.data('target'));
+            }
+
+            updateFaultBadge();
+            hideCtxMenu();
+        }
+
+        /**
+         * Voce menu: Riabilita.
+         * Rimuove la classe .fault e de-registra l'elemento dai Set.
+         */
+        function ctxEnable() {
+            if (!ctxTarget) return;
+            ctxTarget.removeClass('fault');
+
+            if (ctxTarget.isNode()) {
+                faultNodes.delete(ctxTarget.id());
+            } else {
+                faultEdges.delete(ctxTarget.data('source') + '|' + ctxTarget.data('target'));
+            }
+
+            updateFaultBadge();
+            hideCtxMenu();
+        }
+
+        /**
+         * Voce menu: Elimina (permanente).
+         * Rimuove definitivamente nodo o arco dal backend.
+         */
+        async function ctxDelete() {
+            if (!ctxTarget) return;
+            hideCtxMenu();
+
+            if (ctxTarget.isNode()) {
+                const id = ctxTarget.id();
+                if (!confirm(`Eliminare il nodo "${id}" e tutti i suoi link?`)) return;
+                faultNodes.delete(id);
+                await fetch(`/api/nodes/${id}`, { method: 'DELETE' });
+            } else {
+                const src = ctxTarget.data('source');
+                const tgt = ctxTarget.data('target');
+                if (!confirm(`Eliminare il link ${src} → ${tgt}?`)) return;
+                faultEdges.delete(src + '|' + tgt);
+                await fetch(`/api/edges?source=${src}&target=${tgt}`, { method: 'DELETE' });
+            }
+
+            hideSelectionPanel();
+            updateFaultBadge();
+            await init();
+        }
+
+        // Chiude il context menu al click su qualsiasi punto del documento
+        document.addEventListener('click', hideCtxMenu);
+        // Previene il menu contestuale nativo del browser sul canvas
+        document.getElementById('cy').addEventListener('contextmenu', e => e.preventDefault());
+
+        // DOMContentLoaded è preferibile a window.onload:
+        // non aspetta il caricamento di immagini e risorse esterne.
+        document.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
