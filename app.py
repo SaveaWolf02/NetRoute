@@ -244,8 +244,8 @@ def backup_network():
     Restituisce il contenuto grezzo del file topology.json.
     Il frontend può scaricarlo come file .json per backup locale.
     """
-    if os.path.exists(JSON_FILE):
-        with open(JSON_FILE, "r", encoding="utf-8") as f:
+    if os.path.exists(TOPOLOGY_FILE):
+        with open(TOPOLOGY_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
     return {}
 
@@ -259,7 +259,7 @@ def restore_network(payload: Dict[str, Any]):
     Il payload deve rispettare il formato generato da save_topology().
     """
     try:
-        with open(JSON_FILE, "w", encoding="utf-8") as f:
+        with open(TOPOLOGY_FILE, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=4)
         load_topology()  # Ricostruisce il grafo NetworkX dal file appena scritto
         return {"message": "Rete ripristinata con successo!"}
